@@ -13,10 +13,8 @@ permissions:
 
 jobs:
   build:
-    # GitHub-hosted ARM64 runner; builds native ARM64 packages without Box64/Box86.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,23 +30,34 @@ jobs:
           PACKAGE_JSON="$(find source -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
           if [ -z "$PACKAGE_JSON" ]; then
             echo "::error::No package.json found inside the ZIP archive."
-            echo "Archive contents:"
             find source -maxdepth 3 -type f | head -100
             exit 1
           fi
           APP_DIR="$(dirname "$PACKAGE_JSON")"
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
           echo "Found project at: $APP_DIR"
-          echo "Project files:"
           ls -la "$APP_DIR"
           node -e "const p=require('./$PACKAGE_JSON'); console.log('Package:', p.name, p.version); console.log('Scripts:', p.scripts)"
+
+      - name: Inspect required configuration (values redacted)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Lockfiles:"
+          find "$APP_DIR" -maxdepth 2 -type f \( -name 'yarn.lock' -o -name 'package-lock.json' -o -name 'pnpm-lock.yaml' \) -print
+          echo "References to requested environment variables:"
+          grep -RInE --exclude-dir=node_modules --exclude='*.map' 'FIREBASE_API_KEY|ANIXART_PROXY_APP_KEY' "$APP_DIR" || true
+          echo "Firebase / proxy configuration file names:"
+          find "$APP_DIR" -type f -not -path '*/node_modules/*' \( -iname '*firebase*' -o -iname '*anix*proxy*' \) -printf '%P\n' | head -100
+          echo "Environment-variable usage (names only):"
+          grep -RhoE --exclude-dir=node_modules --exclude='*.map' '(process\.env|import\.meta\.env)\.[A-Z0-9_]+' "$APP_DIR" | sort -u | head -100 || true
+          echo "Firebase config keys (values intentionally hidden):"
+          grep -RInE --exclude-dir=node_modules --exclude='*.map' 'apiKey[[:space:]]*:' "$APP_DIR" | sed -E 's/(apiKey[[:space:]]*:[[:space:]]*).*/\1[REDACTED]/' | head -30 || true
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
-          cache-dependency-path: ${{ env.APP_DIR }}/yarn.lock
 
       - name: Enable Corepack
         run: corepack enable
@@ -66,7 +75,7 @@ jobs:
             corepack prepare pnpm@latest --activate
             pnpm install --frozen-lockfile
           else
-            echo "::error::No supported lockfile found (yarn.lock, package-lock.json, pnpm-lock.yaml)."
+            echo "::error::No supported lockfile found."
             exit 1
           fi
 
@@ -93,9 +102,9 @@ jobs:
         if: always()
         working-directory: ${{ env.APP_DIR }}
         run: |
-          mkdir -p ../../build-output
-          find . -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp -v {} ../../build-output/ \; || true
-          find ../../build-output -maxdepth 1 -type f -printf '%f (%s bytes)\n' || true
+          mkdir -p "$GITHUB_WORKSPACE/build-output"
+          find . -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp -v {} "$GITHUB_WORKSPACE/build-output/" \; || true
+          find "$GITHUB_WORKSPACE/build-output" -maxdepth 1 -type f -printf '%f (%s bytes)\n' || true
 
       - name: Upload Debian package
         if: success()
