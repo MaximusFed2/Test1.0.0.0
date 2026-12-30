@@ -1,0 +1,107 @@
+name: Build AnixApp for Raspberry Pi ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-arm64.yml"
+      - "AnixApp-0.1.68-RPi3B-ARM64-source.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # GitHub-hosted ARM64 runner; builds native ARM64 packages without Box64/Box86.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check and extract source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="AnixApp-0.1.68-RPi3B-ARM64-source.zip"
+          test -f "$ARCHIVE" || { echo "::error::Source archive not found: $ARCHIVE"; exit 1; }
+          mkdir -p source
+          unzip -q "$ARCHIVE" -d source
+          PACKAGE_JSON="$(find source -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
+          if [ -z "$PACKAGE_JSON" ]; then
+            echo "::error::No package.json found inside the ZIP archive."
+            echo "Archive contents:"
+            find source -maxdepth 3 -type f | head -100
+            exit 1
+          fi
+          APP_DIR="$(dirname "$PACKAGE_JSON")"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Found project at: $APP_DIR"
+          echo "Project files:"
+          ls -la "$APP_DIR"
+          node -e "const p=require('./$PACKAGE_JSON'); console.log('Package:', p.name, p.version); console.log('Scripts:', p.scripts)"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: ${{ env.APP_DIR }}/yarn.lock
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f yarn.lock ]; then
+            yarn install --frozen-lockfile
+          elif [ -f package-lock.json ]; then
+            npm ci
+          elif [ -f pnpm-lock.yaml ]; then
+            corepack prepare pnpm@latest --activate
+            pnpm install --frozen-lockfile
+          else
+            echo "::error::No supported lockfile found (yarn.lock, package-lock.json, pnpm-lock.yaml)."
+            exit 1
+          fi
+
+      - name: Build Debian package for ARM64
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node -e "process.exit(require('./package.json').scripts?.['build:linux-deb'] ? 0 : 1)"; then
+            if [ -f yarn.lock ]; then
+              yarn build:linux-deb --arm64
+            elif [ -f package-lock.json ]; then
+              npm run build:linux-deb -- --arm64
+            else
+              pnpm run build:linux-deb -- --arm64
+            fi
+          else
+            echo "::error::package.json does not define build:linux-deb."
+            node -e "console.log(require('./package.json').scripts)"
+            exit 1
+          fi
+
+      - name: Collect build output
+        if: always()
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          mkdir -p ../../build-output
+          find . -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp -v {} ../../build-output/ \; || true
+          find ../../build-output -maxdepth 1 -type f -printf '%f (%s bytes)\n' || true
+
+      - name: Upload Debian package
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnixApp-RaspberryPi-ARM64-deb
+          path: build-output/*.deb
+          if-no-files-found: error
+          retention-days: 14
