@@ -1,0 +1,103 @@
+name: Raspberry Pi 3 B+ ARM64 build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'electron/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'yarn.lock'
+      - '.github/workflows/build-rpi3b-arm64.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64-deb:
+    name: Build native Linux ARM64 .deb
+    # Native ARM64 runner: no QEMU, Box64 or Box86.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system build/runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev fakeroot file
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+
+      - name: Enable Yarn classic
+        run: |
+          corepack enable
+          corepack prepare yarn@1.22.22 --activate
+          yarn --version
+
+      - name: Validate required application keys
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          ANIXART_PROXY_APP_KEY: ${{ secrets.ANIXART_PROXY_APP_KEY }}
+        run: |
+          test -n "$FIREBASE_API_KEY" || { echo 'Missing repository secret: FIREBASE_API_KEY'; exit 1; }
+          test -n "$ANIXART_PROXY_APP_KEY" || { echo 'Missing repository secret: ANIXART_PROXY_APP_KEY'; exit 1; }
+
+      - name: Install locked dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+
+      - name: Verify native build host
+        run: |
+          test "$(uname -m)" = "aarch64"
+          node -e "if (process.arch !== 'arm64') process.exit(1); console.log('Node architecture:', process.arch)"
+          node -e "console.log('Electron:', require('electron/package.json').version)"
+
+      - name: Build ARM64 Debian package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          ANIXART_PROXY_APP_KEY: ${{ secrets.ANIXART_PROXY_APP_KEY }}
+          VITE_GIPHY_API_KEY: ${{ secrets.VITE_GIPHY_API_KEY }}
+          ANIXBACK_PROXY_TARGET: ${{ secrets.ANIXBACK_PROXY_TARGET }}
+        run: yarn build:linux-deb
+
+      - name: Verify package architecture and ELF binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(release/*.deb)
+          test "${#packages[@]}" -eq 1
+          pkg="${packages[0]}"
+          arch="$(dpkg-deb -f "$pkg" Architecture)"
+          echo "Package architecture: $arch"
+          test "$arch" = arm64
+          rm -rf /tmp/anixapp-package-check
+          mkdir -p /tmp/anixapp-package-check
+          dpkg-deb -x "$pkg" /tmp/anixapp-package-check
+          app="/tmp/anixapp-package-check/opt/AnixApp/anixapp"
+          test -x "$app"
+          file "$app"
+          file "$app" | grep -q 'ARM aarch64'
+          ffmpeg="/tmp/anixapp-package-check/opt/AnixApp/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg"
+          if test -e "$ffmpeg"; then
+            file "$ffmpeg"
+            file "$ffmpeg" | grep -q 'ARM aarch64'
+          fi
+          echo "Verified: $pkg"
+
+      - name: Upload installable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnixApp-0.1.68-linux-arm64-deb
+          path: release/*.deb
+          if-no-files-found: error
+          retention-days: 14
