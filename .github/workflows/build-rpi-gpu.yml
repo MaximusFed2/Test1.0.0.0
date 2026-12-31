@@ -142,26 +142,37 @@ jobs:
           mkdir -p "$ROOT"
           dpkg-deb -R "$DEB" "$ROOT"
 
+          # electron-builder installs the executable under /opt/<productName>,
+          # not necessarily in /usr/bin. Discover its real packaged location.
+          REAL_BIN="$(find "$ROOT/opt" -type f -name 'anixapp-rpi-gpu-bin' -print -quit)"
+          if [ -z "$REAL_BIN" ]; then
+            echo "::error::Packaged Electron executable not found. Contents of /opt:"
+            find "$ROOT/opt" -maxdepth 4 -type f -printf '%p\n' | head -100
+            exit 1
+          fi
+          INSTALLED_BIN="${REAL_BIN#"$ROOT"}"
+          echo "Electron executable: $INSTALLED_BIN"
+
           mkdir -p "$ROOT/usr/bin"
-          cat > "$ROOT/usr/bin/anixapp-rpi-gpu" <<'SH'
+          cat > "$ROOT/usr/bin/anixapp-rpi-gpu" <<SH
           #!/bin/sh
-          BIN="/usr/bin/anixapp-rpi-gpu-bin"
+          BIN='$INSTALLED_BIN'
           if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
             if zenity --question --title="AnixApp GPU" --text="Использовать GPU для рендеринга?\n\nЭто экспериментальный режим. Если появится чёрный экран или сбои, при следующем запуске выбери «Нет»." --ok-label="Да" --cancel-label="Нет"; then
-              exec "$BIN" --use-gl=egl "$@"
+              exec "\$BIN" --use-gl=egl "\$@"
             fi
           fi
-          exec "$BIN" "$@"
+          exec "\$BIN" "\$@"
           SH
           chmod 0755 "$ROOT/usr/bin/anixapp-rpi-gpu"
 
           find "$ROOT/usr/share/applications" -type f -name '*.desktop' -print0 2>/dev/null | while IFS= read -r -d '' f; do
-            sed -i 's/^Exec=anixapp-rpi-gpu-bin/Exec=anixapp-rpi-gpu/; s/^TryExec=anixapp-rpi-gpu-bin/TryExec=anixapp-rpi-gpu/' "$f"
+            sed -i -E 's|^Exec=.*|Exec=anixapp-rpi-gpu %U|; s|^TryExec=.*|TryExec=anixapp-rpi-gpu|' "$f"
           done
 
           PACKAGE="$(dpkg-deb -f "$DEB" Package)"
           test "$PACKAGE" = "anixapp-rpi-gpu"
-          test -x "$ROOT/usr/bin/anixapp-rpi-gpu-bin"
+          test -x "$REAL_BIN"
           test -x "$ROOT/usr/bin/anixapp-rpi-gpu"
           OUT="$GITHUB_WORKSPACE/build-output"
           mkdir -p "$OUT"
