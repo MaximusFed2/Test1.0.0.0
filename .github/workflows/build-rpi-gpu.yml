@@ -25,10 +25,8 @@ jobs:
       - name: Extract source
         run: |
           set -euo pipefail
-          mkdir -p source
-          unzip -q AnixApp-0.1.68-RPi3B-ARM64-source.zip -d source
-          APP_DIR="$(find source -type f -name package.json -not -path '*/node_modules/*' -print -quit | xargs dirname)"
-          test -n "$APP_DIR"
+          APP_DIR="source/anixapp-0.1.68"
+          test -f "$APP_DIR/package.json" || { echo "::error::Extracted source directory is missing"; exit 1; }
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
           echo "Building from $APP_DIR"
 
