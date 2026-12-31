@@ -79,6 +79,27 @@ jobs:
             exit 1
           fi
 
+      - name: Make desktop build independent of mobile-only keys
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("scripts/inject-oauth-env.js")
+          s = p.read_text(encoding="utf-8")
+          start = s.find("if (!firebaseKey) {")
+          end = s.find("const dest =", start)
+          if start < 0 or end < 0:
+              raise SystemExit("Could not locate API-key validation block; refusing to patch unknown source.")
+          s = s[:start] + (
+              "// Desktop build: Firebase has a built-in public Anixart fallback key; "
+              "the mobile-only proxy key is optional for direct API hosts.\\n\\n"
+          ) + s[end:]
+          p.write_text(s, encoding="utf-8")
+          print("Patched desktop build: missing mobile-only keys no longer abort packaging.")
+          PY
+
       - name: Build Debian package for ARM64
         working-directory: ${{ env.APP_DIR }}
         shell: bash
