@@ -94,7 +94,7 @@ jobs:
               raise SystemExit("Could not locate API-key validation block; refusing to patch unknown source.")
           s = s[:start] + (
               "// Desktop build: Firebase has a built-in public Anixart fallback key; "
-              "the mobile-only proxy key is optional for direct API hosts.\\n\\n"
+              "the mobile-only proxy key is optional for direct API hosts." + chr(10) + chr(10)
           ) + s[end:]
           p.write_text(s, encoding="utf-8")
           print("Patched desktop build: missing mobile-only keys no longer abort packaging.")
