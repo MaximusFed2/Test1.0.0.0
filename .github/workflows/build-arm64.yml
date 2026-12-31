@@ -121,7 +121,7 @@ jobs:
                   raise SystemExit(f"Expected exactly one occurrence of {old!r}, found {count}; refusing to patch.")
               s = s.replace(old, new, 1)
           anchor = "minHeight: isTv ? 720 : 360,"
-          s = s.replace(anchor, anchor + "\\n    maxWidth: isTv ? 1920 : 800,\\n    maxHeight: isTv ? 1080 : 480,", 1)
+          s = s.replace(anchor, anchor + chr(10) + "    maxWidth: isTv ? 1920 : 800," + chr(10) + "    maxHeight: isTv ? 1080 : 480,", 1)
           p.write_text(s, encoding="utf-8")
           print("Main AnixApp window set to 800x480 (minimum 640x360; maximum 800x480).")
           PY
