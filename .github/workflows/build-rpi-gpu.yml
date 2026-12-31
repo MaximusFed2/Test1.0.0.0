@@ -1,0 +1,186 @@
+name: Build AnixApp GPU for Raspberry Pi ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/rpi-gpu-rendering
+    paths:
+      - ".github/workflows/build-rpi-gpu.yml"
+      - "AnixApp-0.1.68-RPi3B-ARM64-source.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Extract source
+        run: |
+          set -euo pipefail
+          mkdir -p source
+          unzip -q AnixApp-0.1.68-RPi3B-ARM64-source.zip -d source
+          APP_DIR="$(find source -type f -name package.json -not -path '*/node_modules/*' -print -quit | xargs dirname)"
+          test -n "$APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Building from $APP_DIR"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: yarn install --frozen-lockfile
+
+      - name: Create separate AnixApp GPU identity and startup choice
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          root = Path(".")
+          p = root / "package.json"
+          data = json.loads(p.read_text(encoding="utf-8"))
+          data["name"] = "anixapp-rpi-gpu"
+          data["desktopName"] = "anixapp-rpi-gpu.desktop"
+          build = data.setdefault("build", {})
+          build["appId"] = "com.anixapp.client.rpigpu"
+          build["productName"] = "AnixApp GPU"
+          linux = build.setdefault("linux", {})
+          linux["executableName"] = "anixapp-rpi-gpu"
+          p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+          p = root / "electron/main.js"
+          s = p.read_text(encoding="utf-8")
+          s = s.replace(
+              "const { app, BrowserWindow, shell } = require('electron');",
+              "const { app, BrowserWindow, shell, dialog } = require('electron');",
+              1,
+          )
+          s = s.replace("const APP_DISPLAY_NAME = 'AnixApp';", "const APP_DISPLAY_NAME = 'AnixApp GPU';", 1)
+          s = s.replace(
+              "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.dev-prev' : 'com.anixapp.client';",
+              "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.rpigpu.dev-prev' : 'com.anixapp.client.rpigpu';",
+              1,
+          )
+          s = s.replace(
+              "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp'));",
+              "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp-rpi-gpu'));",
+              1,
+          )
+          if s.count("applyGpuFlags();") != 1:
+              raise SystemExit("Expected exactly one applyGpuFlags() call.")
+          s = s.replace("applyGpuFlags();\n", "", 1)
+          anchor = """if (!gotSingleInstanceLock) {
+          app.quit();
+          process.exit(0);
+          }
+          """
+          if s.count(anchor) != 1:
+              raise SystemExit("Could not locate single-instance lock block; refusing to patch.")
+          replacement = anchor + """
+          // Raspberry Pi GPU build: choose EGL before Chromium creates its GPU process.
+          if (process.platform === 'linux') {
+            const gpuChoice = dialog.showMessageBoxSync({
+              type: 'question',
+              title: 'AnixApp GPU — настройка графики',
+              message: 'Использовать GPU для рендеринга?',
+              detail: 'Это экспериментальный режим для Raspberry Pi. Если изображение будет работать нестабильно, при следующем запуске выбери «Нет».',
+              buttons: ['Да', 'Нет'],
+              defaultId: 1,
+              cancelId: 1,
+              noLink: true,
+            });
+            if (gpuChoice === 0) {
+              app.commandLine.appendSwitch('use-gl', 'egl');
+              app.commandLine.appendSwitch('ignore-gpu-blocklist');
+            }
+          }
+          applyGpuFlags();
+          """
+          s = s.replace(anchor, replacement, 1)
+          p.write_text(s, encoding="utf-8")
+
+          # Keep the 7-inch Raspberry Pi display layout.
+          p = root / "electron/setup/main-window.js"
+          s = p.read_text(encoding="utf-8")
+          replacements = [
+              ("width: isTv ? 1920 : 1280,", "width: isTv ? 1920 : 800,"),
+              ("height: isTv ? 1080 : 800,", "height: isTv ? 1080 : 480,"),
+              ("minWidth: isTv ? 1280 : 900,", "minWidth: isTv ? 1280 : 640,"),
+              ("minHeight: isTv ? 720 : 600,", "minHeight: isTv ? 720 : 360,"),
+          ]
+          for old, new in replacements:
+              if s.count(old) != 1:
+                  raise SystemExit(f"Expected one occurrence of {old!r}; refusing to patch.")
+              s = s.replace(old, new, 1)
+          s = s.replace(
+              "minHeight: isTv ? 720 : 360,",
+              "minHeight: isTv ? 720 : 360,\n    maxWidth: isTv ? 1920 : 800,\n    maxHeight: isTv ? 1080 : 480,",
+              1,
+          )
+          p.write_text(s, encoding="utf-8")
+          print("Configured separate AnixApp GPU identity, user profile and EGL prompt.")
+          PY
+
+      - name: Make desktop build independent of mobile-only API keys
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("scripts/inject-oauth-env.js")
+          s = p.read_text(encoding="utf-8")
+          start = s.find("if (!firebaseKey) {")
+          end = s.find("const dest =", start)
+          if start < 0 or end < 0:
+              raise SystemExit("Could not locate API-key validation block; refusing to patch.")
+          s = s[:start] + "// Desktop build: mobile-only keys are optional.\n\n" + s[end:]
+          p.write_text(s, encoding="utf-8")
+          PY
+
+      - name: Validate patched Electron source
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          node --check electron/main.js
+          node -e "const p=require('./package.json'); if(p.name!=='anixapp-rpi-gpu'||p.build.appId!=='com.anixapp.client.rpigpu'||p.build.linux.executableName!=='anixapp-rpi-gpu') process.exit(1); console.log('Separate package identity OK:', p.name, p.build.productName)"
+
+      - name: Build separate Debian package
+        working-directory: ${{ env.APP_DIR }}
+        run: yarn build:linux-deb --arm64
+
+      - name: Verify Debian package identity
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          set -euo pipefail
+          DEB="$(find release -maxdepth 1 -type f -name '*.deb' -print -quit)"
+          test -n "$DEB"
+          echo "Package: $(dpkg-deb -f "$DEB" Package)"
+          echo "Version: $(dpkg-deb -f "$DEB" Version)"
+          test "$(dpkg-deb -f "$DEB" Package)" = "anixapp-rpi-gpu"
+          mkdir -p "$GITHUB_WORKSPACE/build-output"
+          cp "$DEB" "$GITHUB_WORKSPACE/build-output/"
+
+      - name: Upload AnixApp GPU Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnixApp-GPU-RaspberryPi-ARM64-deb
+          path: build-output/*.deb
+          if-no-files-found: error
+          retention-days: 14
