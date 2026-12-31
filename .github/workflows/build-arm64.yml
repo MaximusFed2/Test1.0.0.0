@@ -100,6 +100,32 @@ jobs:
           print("Patched desktop build: missing mobile-only keys no longer abort packaging.")
           PY
 
+      - name: Set Raspberry Pi window size to 800x480
+        working-directory: ${{ env.APP_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("electron/setup/main-window.js")
+          s = p.read_text(encoding="utf-8")
+          replacements = [
+              ("width: isTv ? 1920 : 1280,", "width: isTv ? 1920 : 800,"),
+              ("height: isTv ? 1080 : 800,", "height: isTv ? 1080 : 480,"),
+              ("minWidth: isTv ? 1280 : 900,", "minWidth: isTv ? 1280 : 640,"),
+              ("minHeight: isTv ? 720 : 600,", "minHeight: isTv ? 720 : 360,"),
+          ]
+          for old, new in replacements:
+              count = s.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected exactly one occurrence of {old!r}, found {count}; refusing to patch.")
+              s = s.replace(old, new, 1)
+          anchor = "minHeight: isTv ? 720 : 360,"
+          s = s.replace(anchor, anchor + "\\n    maxWidth: isTv ? 1920 : 800,\\n    maxHeight: isTv ? 1080 : 480,", 1)
+          p.write_text(s, encoding="utf-8")
+          print("Main AnixApp window set to 800x480 (minimum 640x360; maximum 800x480).")
+          PY
+
       - name: Build Debian package for ARM64
         working-directory: ${{ env.APP_DIR }}
         shell: bash
