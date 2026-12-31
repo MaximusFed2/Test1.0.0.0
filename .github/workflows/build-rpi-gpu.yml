@@ -44,7 +44,7 @@ jobs:
         working-directory: ${{ env.APP_DIR }}
         run: yarn install --frozen-lockfile
 
-      - name: Create separate AnixApp GPU identity and startup choice
+      - name: Configure separate AnixApp GPU identity
         working-directory: ${{ env.APP_DIR }}
         shell: bash
         run: |
@@ -53,8 +53,7 @@ jobs:
           import json
           from pathlib import Path
 
-          root = Path(".")
-          p = root / "package.json"
+          p = Path("package.json")
           data = json.loads(p.read_text(encoding="utf-8"))
           data["name"] = "anixapp-rpi-gpu"
           data["desktopName"] = "anixapp-rpi-gpu.desktop"
@@ -62,62 +61,31 @@ jobs:
           build["appId"] = "com.anixapp.client.rpigpu"
           build["productName"] = "AnixApp GPU"
           linux = build.setdefault("linux", {})
-          linux["executableName"] = "anixapp-rpi-gpu"
+          linux["executableName"] = "anixapp-rpi-gpu-bin"
+          deb = build.setdefault("deb", {})
+          depends = deb.setdefault("depends", [])
+          if "zenity" not in depends:
+              depends.append("zenity")
           p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-          p = root / "electron/main.js"
+          p = Path("electron/main.js")
           s = p.read_text(encoding="utf-8")
-          s = s.replace(
-              "const { app, BrowserWindow, shell } = require('electron');",
-              "const { app, BrowserWindow, shell, dialog } = require('electron');",
-              1,
-          )
-          s = s.replace("const APP_DISPLAY_NAME = 'AnixApp';", "const APP_DISPLAY_NAME = 'AnixApp GPU';", 1)
-          s = s.replace(
-              "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.dev-prev' : 'com.anixapp.client';",
-              "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.rpigpu.dev-prev' : 'com.anixapp.client.rpigpu';",
-              1,
-          )
-          s = s.replace(
-              "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp'));",
-              "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp-rpi-gpu'));",
-              1,
-          )
-          if s.count("applyGpuFlags();") != 1:
-              raise SystemExit("Expected exactly one applyGpuFlags() call.")
-          s = s.replace("applyGpuFlags();\n", "", 1)
-          anchor = """if (!gotSingleInstanceLock) {
-          app.quit();
-          process.exit(0);
-          }
-          """
-          if s.count(anchor) != 1:
-              raise SystemExit("Could not locate single-instance lock block; refusing to patch.")
-          replacement = anchor + """
-          // Raspberry Pi GPU build: choose EGL before Chromium creates its GPU process.
-          if (process.platform === 'linux') {
-            const gpuChoice = dialog.showMessageBoxSync({
-              type: 'question',
-              title: 'AnixApp GPU — настройка графики',
-              message: 'Использовать GPU для рендеринга?',
-              detail: 'Это экспериментальный режим для Raspberry Pi. Если изображение будет работать нестабильно, при следующем запуске выбери «Нет».',
-              buttons: ['Да', 'Нет'],
-              defaultId: 1,
-              cancelId: 1,
-              noLink: true,
-            });
-            if (gpuChoice === 0) {
-              app.commandLine.appendSwitch('use-gl', 'egl');
-              app.commandLine.appendSwitch('ignore-gpu-blocklist');
-            }
-          }
-          applyGpuFlags();
-          """
-          s = s.replace(anchor, replacement, 1)
+          old = "const APP_DISPLAY_NAME = 'AnixApp';"
+          if s.count(old) != 1:
+              raise SystemExit("Could not uniquely locate app display name.")
+          s = s.replace(old, "const APP_DISPLAY_NAME = 'AnixApp GPU';", 1)
+          old = "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.dev-prev' : 'com.anixapp.client';"
+          if s.count(old) != 1:
+              raise SystemExit("Could not uniquely locate app user model ID.")
+          s = s.replace(old, "const APP_USER_MODEL_ID = DEV_PREV ? 'com.anixapp.client.rpigpu.dev-prev' : 'com.anixapp.client.rpigpu';", 1)
+          old = "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp'));"
+          if s.count(old) != 1:
+              raise SystemExit("Could not uniquely locate userData path.")
+          s = s.replace(old, "app.setPath('userData', path.join(app.getPath('appData'), 'anixapp-rpi-gpu'));", 1)
           p.write_text(s, encoding="utf-8")
 
           # Keep the 7-inch Raspberry Pi display layout.
-          p = root / "electron/setup/main-window.js"
+          p = Path("electron/setup/main-window.js")
           s = p.read_text(encoding="utf-8")
           replacements = [
               ("width: isTv ? 1920 : 1280,", "width: isTv ? 1920 : 800,"),
@@ -135,7 +103,7 @@ jobs:
               1,
           )
           p.write_text(s, encoding="utf-8")
-          print("Configured separate AnixApp GPU identity, user profile and EGL prompt.")
+          print("Separate identity and user profile configured.")
           PY
 
       - name: Make desktop build independent of mobile-only API keys
@@ -155,27 +123,53 @@ jobs:
           p.write_text(s, encoding="utf-8")
           PY
 
-      - name: Validate patched Electron source
+      - name: Validate patched source
         working-directory: ${{ env.APP_DIR }}
         run: |
           node --check electron/main.js
-          node -e "const p=require('./package.json'); if(p.name!=='anixapp-rpi-gpu'||p.build.appId!=='com.anixapp.client.rpigpu'||p.build.linux.executableName!=='anixapp-rpi-gpu') process.exit(1); console.log('Separate package identity OK:', p.name, p.build.productName)"
+          node -e "const p=require('./package.json'); if(p.name!=='anixapp-rpi-gpu'||p.build.appId!=='com.anixapp.client.rpigpu'||p.build.linux.executableName!=='anixapp-rpi-gpu-bin') process.exit(1); console.log('Separate package identity OK:', p.name, p.build.productName)"
 
-      - name: Build separate Debian package
+      - name: Build Debian package
         working-directory: ${{ env.APP_DIR }}
         run: yarn build:linux-deb --arm64
 
-      - name: Verify Debian package identity
+      - name: Add startup GPU choice launcher and verify package
         working-directory: ${{ env.APP_DIR }}
+        shell: bash
         run: |
           set -euo pipefail
           DEB="$(find release -maxdepth 1 -type f -name '*.deb' -print -quit)"
           test -n "$DEB"
-          echo "Package: $(dpkg-deb -f "$DEB" Package)"
-          echo "Version: $(dpkg-deb -f "$DEB" Version)"
-          test "$(dpkg-deb -f "$DEB" Package)" = "anixapp-rpi-gpu"
-          mkdir -p "$GITHUB_WORKSPACE/build-output"
-          cp "$DEB" "$GITHUB_WORKSPACE/build-output/"
+          ROOT="$RUNNER_TEMP/anixapp-gpu-deb"
+          mkdir -p "$ROOT"
+          dpkg-deb -R "$DEB" "$ROOT"
+
+          mkdir -p "$ROOT/usr/bin"
+          cat > "$ROOT/usr/bin/anixapp-rpi-gpu" <<'SH'
+          #!/bin/sh
+          BIN="/usr/bin/anixapp-rpi-gpu-bin"
+          if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+            if zenity --question --title="AnixApp GPU" --text="Использовать GPU для рендеринга?\n\nЭто экспериментальный режим. Если появится чёрный экран или сбои, при следующем запуске выбери «Нет»." --ok-label="Да" --cancel-label="Нет"; then
+              exec "$BIN" --use-gl=egl "$@"
+            fi
+          fi
+          exec "$BIN" "$@"
+          SH
+          chmod 0755 "$ROOT/usr/bin/anixapp-rpi-gpu"
+
+          find "$ROOT/usr/share/applications" -type f -name '*.desktop' -print0 2>/dev/null | while IFS= read -r -d '' f; do
+            sed -i 's/^Exec=anixapp-rpi-gpu-bin/Exec=anixapp-rpi-gpu/; s/^TryExec=anixapp-rpi-gpu-bin/TryExec=anixapp-rpi-gpu/' "$f"
+          done
+
+          PACKAGE="$(dpkg-deb -f "$DEB" Package)"
+          test "$PACKAGE" = "anixapp-rpi-gpu"
+          test -x "$ROOT/usr/bin/anixapp-rpi-gpu-bin"
+          test -x "$ROOT/usr/bin/anixapp-rpi-gpu"
+          OUT="$GITHUB_WORKSPACE/build-output"
+          mkdir -p "$OUT"
+          dpkg-deb -b "$ROOT" "$OUT/anixapp-rpi-gpu_0.1.68_arm64.deb"
+          echo "Package identity: $(dpkg-deb -f "$OUT/anixapp-rpi-gpu_0.1.68_arm64.deb" Package)"
+          echo "Dependencies: $(dpkg-deb -f "$OUT/anixapp-rpi-gpu_0.1.68_arm64.deb" Depends)"
 
       - name: Upload AnixApp GPU Debian package
         uses: actions/upload-artifact@v4
